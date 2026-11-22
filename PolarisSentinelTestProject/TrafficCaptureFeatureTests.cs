@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Reflection;
@@ -44,6 +45,37 @@ public class TrafficCaptureFeatureTests
         }, flow.Features);
     }
 
+    [TestMethod]
+    public async Task ExpiredTuple_StartsNewFlow()
+    {
+        using var capture = new TrafficCaptureService(
+            flowIdleTimeoutSeconds: 1,
+            thresholds: DetectionThresholds.High,
+            detection: new DetectionRuntimeState(heuristicEnabled: false));
+        var completed = Channel.CreateUnbounded<FlowFeatureVector>();
+        capture.OnFlowCompleted += (_, flow) => completed.Writer.TryWrite(flow);
+        var start = new DateTime(2026, 11, 21, 12, 0, 0);
+        var next = start.AddSeconds(3);
+
+        capture.ProcessPacket(CreatePacket(udp: false, ipv6: false, payloadLength: 8), start);
+        Parallel.Invoke(
+            () => capture.ExpireIdleFlows(start.AddSeconds(2)),
+            () => capture.ExpireIdleFlows(start.AddSeconds(2)));
+        var first = await completed.Reader.ReadAsync(TestContext.CancellationToken).AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5), TestContext.CancellationToken);
+
+        capture.ProcessPacket(CreatePacket(udp: false, ipv6: false, payloadLength: 4), next);
+        capture.ExpireIdleFlows(next.AddSeconds(2));
+        var second = await completed.Reader.ReadAsync(TestContext.CancellationToken).AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5), TestContext.CancellationToken);
+
+        Assert.AreEqual(start, first.FlowStartTime);
+        Assert.AreEqual(8f, first.Features[3]);
+        Assert.AreEqual(next, second.FlowStartTime);
+        Assert.AreEqual(4f, second.Features[3]);
+        Assert.AreEqual(1f, second.Features[1]);
+    }
+
     private static Packet CreatePacket(bool udp, bool ipv6, int payloadLength, bool reverse = false)
     {
         var remote = IPAddress.Parse(ipv6 ? "2001:db8::1" : "203.0.113.1");
@@ -74,6 +106,9 @@ public class TrafficCaptureFeatureTests
         type.GetField("_device", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(capture, device);
         type.GetField("_localAddresses", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(capture,
             new HashSet<string> { "192.0.2.99" });
+        var flowCount = type.GetField("_flowCount", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        capture.ProcessPacket(CreatePacket(udp: false, ipv6: false, payloadLength: 4), DateTime.UtcNow);
+        Assert.AreEqual(1, (int)flowCount.GetValue(capture)!);
 
         type.GetMethod("OnNetworkAddressChanged", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(capture, new object?[] { null, EventArgs.Empty });
@@ -81,6 +116,7 @@ public class TrafficCaptureFeatureTests
         var addresses = (HashSet<string>)type.GetField("_localAddresses", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(capture)!;
         CollectionAssert.AreEquivalent(network.GetIPProperties().UnicastAddresses.Select(a => a.Address.ToString()).ToArray(), addresses.ToArray());
         Assert.DoesNotContain("192.0.2.99", addresses);
+        Assert.AreEqual(0, (int)flowCount.GetValue(capture)!);
     }
 
     public class CaptureDeviceProxy : DispatchProxy

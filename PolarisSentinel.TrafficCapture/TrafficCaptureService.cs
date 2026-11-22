@@ -15,6 +15,9 @@ namespace PolarisSentinel.TrafficCapture;
 public sealed class TrafficCaptureService : ITrafficCaptureService, IDisposable
 {
     private readonly ConcurrentDictionary<Internal.FlowKey, Internal.FlowRecord> _flows = new();
+    // Serialize membership changes with the admission counter. Existing flow lookups avoid this lock.
+    private readonly object _flowTableLock = new();
+    private int _flowCount;
     private readonly PreFilter _preFilter;
     private readonly SourceBehaviorTracker _behavior;
     private readonly DetectionRuntimeState? _detection;
@@ -315,8 +318,14 @@ public sealed class TrafficCaptureService : ITrafficCaptureService, IDisposable
                 if (addresses.Count == 0) AddSnapshotAddresses(device, addresses);
             }
 
-            if (!_localAddresses.SetEquals(addresses)) _flows.Clear();
-            _localAddresses = addresses;
+            if (!_localAddresses.SetEquals(addresses))
+            {
+                lock (_flowTableLock)
+                {
+                    _localAddresses = addresses;
+                    ClearFlows();
+                }
+            }
         }
     }
 
@@ -385,6 +394,13 @@ public sealed class TrafficCaptureService : ITrafficCaptureService, IDisposable
         return addresses.Count == 0 || (addresses.Contains(destinationIp) && !addresses.Contains(sourceIp));
     }
 
+    internal (string DeviceName, string[] LocalAddresses) ResolveWorkerDevice(string deviceName)
+    {
+        var device = ResolveDevice(deviceName);
+        RefreshLocalAddresses(device);
+        return (device.Name, _localAddresses.ToArray());
+    }
+
     public void Start(string deviceName)
     {
         var device = ResolveDevice(deviceName);
@@ -446,7 +462,16 @@ public sealed class TrafficCaptureService : ITrafficCaptureService, IDisposable
             _device = null;
         }
 
+        lock (_flowTableLock)
+        {
+            ClearFlows();
+        }
+    }
+
+    private void ClearFlows()
+    {
         _flows.Clear();
+        _flowCount = 0;
     }
 
     private void OnPacketArrival(object sender, PacketCapture e)
@@ -511,36 +536,14 @@ public sealed class TrafficCaptureService : ITrafficCaptureService, IDisposable
 
         var key = Internal.FlowKey.Create(srcIp, srcPort, dstIp, dstPort, protocol);
 
-        Internal.FlowRecord? flow = null;
-        if (_flows.Count < MaxFlowCount || _flows.ContainsKey(key))
+        Internal.FlowRecord? flow;
+        while ((flow = GetOrCreateFlow(key, srcIp, srcPort, dstIp, dstPort, protocol, now)) is not null)
         {
-            bool srcIsLocal = IsLocalAddress(srcIp);
-            bool dstIsLocal = IsLocalAddress(dstIp);
-            bool swap = srcIsLocal && !dstIsLocal;
-
-            string flowSourceIp = swap ? dstIp : srcIp;
-            ushort flowSourcePort = swap ? dstPort : srcPort;
-            string flowDestinationIp = swap ? srcIp : dstIp;
-            ushort flowDestinationPort = swap ? srcPort : dstPort;
-
-            bool isInbound = IsInboundPacket(srcIp, dstIp);
-
-            flow = _flows.GetOrAdd(key, _ => new Internal.FlowRecord
-            {
-                StartTime = now,
-                LastSeenTime = now,
-                Protocol = protocol,
-                DestinationPort = flowDestinationPort,
-                SourceIp = flowSourceIp,
-                SourcePort = flowSourcePort,
-                DestinationIp = flowDestinationIp,
-                IsInbound = isInbound
-            });
-
-            bool isForward = srcIp == flow.SourceIp && srcPort == flow.SourcePort;
-
             lock (flow)
             {
+                if (flow.Expired) continue;
+
+                bool isForward = srcIp == flow.SourceIp && srcPort == flow.SourcePort;
                 flow.PacketSizeStats.Add(flowPacketSize);
 
                 if (isForward)
@@ -570,12 +573,44 @@ public sealed class TrafficCaptureService : ITrafficCaptureService, IDisposable
                 }
 
                 flow.LastSeenTime = now;
+                break;
             }
         }
 
         if (immediateVerdict is not null)
         {
             EmitImmediateAlert(flow, key, srcIp, srcPort, dstIp, dstPort, protocol, tcpPacket, immediateVerdict, now);
+        }
+    }
+
+    private Internal.FlowRecord? GetOrCreateFlow(
+        Internal.FlowKey key, string srcIp, ushort srcPort, string dstIp, ushort dstPort,
+        byte protocol, DateTime now)
+    {
+        if (_flows.TryGetValue(key, out var flow)) return flow;
+
+        lock (_flowTableLock)
+        {
+            if (_flows.TryGetValue(key, out flow)) return flow;
+            if (_flowCount >= MaxFlowCount) return null;
+
+            bool srcIsLocal = IsLocalAddress(srcIp);
+            bool dstIsLocal = IsLocalAddress(dstIp);
+            bool swap = srcIsLocal && !dstIsLocal;
+            flow = new Internal.FlowRecord
+            {
+                StartTime = now,
+                LastSeenTime = now,
+                Protocol = protocol,
+                SourceIp = swap ? dstIp : srcIp,
+                SourcePort = swap ? dstPort : srcPort,
+                DestinationIp = swap ? srcIp : dstIp,
+                DestinationPort = swap ? srcPort : dstPort,
+                IsInbound = _localAddresses.Count == 0 || (dstIsLocal && !srcIsLocal)
+            };
+            _flows[key] = flow;
+            _flowCount++;
+            return flow;
         }
     }
 
@@ -627,11 +662,17 @@ public sealed class TrafficCaptureService : ITrafficCaptureService, IDisposable
         {
             if (DateTime.UtcNow >= deadline) break;
 
-            bool isIdle;
-            lock (flow) { isIdle = now - flow.LastSeenTime > timeout; }
-            if (!isIdle) continue;
+            lock (flow)
+            {
+                if (now - flow.LastSeenTime <= timeout) continue;
 
-            if (!_flows.TryRemove(key, out _)) continue;
+                lock (_flowTableLock)
+                {
+                    if (!_flows.TryRemove(KeyValuePair.Create(key, flow))) continue;
+                    _flowCount--;
+                    flow.Expired = true;
+                }
+            }
 
             PreFilterResult verdict;
             if (HeuristicEnabled)

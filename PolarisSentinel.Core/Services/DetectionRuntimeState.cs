@@ -14,6 +14,8 @@ public sealed class DetectionRuntimeState
         _heuristicEnabled = settings?.Read().HeuristicEnabled ?? heuristicEnabled;
     }
 
+    public event Action<bool>? HeuristicChanged;
+
     public bool HeuristicEnabled
     {
         get
@@ -27,11 +29,14 @@ public sealed class DetectionRuntimeState
 
     public bool SetHeuristicEnabled(bool enabled)
     {
+        bool changed;
         lock (_lock)
         {
+            changed = _heuristicEnabled != enabled;
             _heuristicEnabled = enabled;
         }
 
+        if (changed) HeuristicChanged?.Invoke(enabled);
         _settings?.Update(s => s.HeuristicEnabled = enabled);
         return enabled;
     }

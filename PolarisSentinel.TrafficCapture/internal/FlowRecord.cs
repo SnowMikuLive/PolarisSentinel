@@ -4,6 +4,7 @@ internal sealed class FlowRecord
 {
     public required DateTime StartTime { get; init; }
     public DateTime LastSeenTime { get; set; }
+    public bool Expired { get; set; }
     public string SourceIp { get; init; } = string.Empty;
     public ushort SourcePort { get; init; }
     public string DestinationIp { get; init; } = string.Empty;

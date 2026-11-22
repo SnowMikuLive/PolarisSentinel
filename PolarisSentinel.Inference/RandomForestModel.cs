@@ -23,13 +23,18 @@ public sealed class RandomForestModel : IRandomForestModel, IDisposable
     private double ConfidenceThreshold { get; }
 
     public RandomForestModel(string modelPath)
+        : this(modelPath, null)
+    {
+    }
+
+    public RandomForestModel(string modelPath, SessionOptions? sessionOptions)
     {
         if (!File.Exists(modelPath))
         {
             throw new FileNotFoundException($"ONNX classifier not found: {modelPath}");
         }
 
-        _session = new InferenceSession(modelPath);
+        _session = OnnxSession.Open(modelPath, sessionOptions);
         _inputName = _session.InputMetadata.Keys.First();
 
         var metadata = _session.ModelMetadata.CustomMetadataMap;

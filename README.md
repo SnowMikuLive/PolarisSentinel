@@ -23,3 +23,17 @@ and brute-force login attempts as the target attack types.
 - .NET 10 SDK to build, or the .NET 10 runtime to run a published folder
 - Npcap driver, for packet capture
 - SQL Server LocalDB or SQL Server
+
+## 可选的 Rust 抓包
+
+默认使用 C# 抓包。准备 Rust x64 Windows GNU LLVM 工具链后，在 PowerShell 中从项目根目录构建 Windows 发布包。
+
+```powershell
+Push-Location worker
+cargo +stable-x86_64-pc-windows-gnullvm build --release --locked
+Pop-Location
+$worker = Join-Path $PWD 'worker\target\release\polaris-worker.exe'
+dotnet publish .\PolarisSentinel.Web\PolarisSentinel.Web.csproj -c Release --self-contained false -o .\app-win-x64 "-p:PolarisRustWorkerPath=$worker"
+```
+
+将发布目录内 `appsettings.json` 的 `Capture.Engine` 设为 `Shadow` 可对照 Rust 和 C# 的抓包结果，设为 `Rust` 可由 Rust 主采集。主采集进程启动失败或停止响应后，应用自动切回 C#。手动切换模式或在网卡地址变动后刷新 Rust 的地址列表时，重启应用。

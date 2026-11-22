@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
@@ -30,6 +30,11 @@
     <ProjectReference Include="..\PolarisSentinel.Inference\PolarisSentinel.Inference.csproj" />
     <ProjectReference Include="..\PolarisSentinel.PolicyDecision\PolarisSentinel.PolicyDecision.csproj" />
     <ProjectReference Include="..\PolarisSentinel.TrafficCapture\PolarisSentinel.TrafficCapture.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(PolarisRustWorkerPath)' != ''">
+    <Content Include="$(PolarisRustWorkerPath)" Link="polaris-worker.exe"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- Ship the ONNX models (and the demo dataset) inside the app folder as ml\artifacts\<file>,

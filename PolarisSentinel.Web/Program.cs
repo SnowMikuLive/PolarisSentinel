@@ -212,9 +212,30 @@ namespace PolarisSentinel
                     globalFloodPackets: section.GetValue<int?>("GlobalFloodPackets"),
                     globalFloodDistinctSources: section.GetValue<int?>("GlobalFloodDistinctSources"));
 
-                return new TrafficCaptureService(flowIdleTimeoutSeconds, thresholds, liveSummaryIntervalSeconds,
-                    sp.GetRequiredService<DetectionRuntimeState>(),
-                    sp.GetRequiredService<ILogger<TrafficCaptureService>>());
+                var detection = sp.GetRequiredService<DetectionRuntimeState>();
+                var captureLogger = sp.GetRequiredService<ILogger<TrafficCaptureService>>();
+                TrafficCaptureService CreateManaged() => new(flowIdleTimeoutSeconds, thresholds,
+                    liveSummaryIntervalSeconds, detection, captureLogger);
+
+                string? requestedEngine = config["Capture:Engine"];
+                if (string.IsNullOrWhiteSpace(requestedEngine)) return CreateManaged();
+                if (!Enum.TryParse<CaptureEngine>(requestedEngine, ignoreCase: true, out var engine)
+                    || !Enum.IsDefined(engine))
+                {
+                    captureLogger.LogWarning("Unknown capture engine {Engine}; using C#", requestedEngine);
+                    return CreateManaged();
+                }
+                if (engine == CaptureEngine.CSharp) return CreateManaged();
+                if (thresholds != DetectionThresholds.High || flowIdleTimeoutSeconds < 0)
+                {
+                    captureLogger.LogWarning("Rust capture requires the default High thresholds and a non-negative idle timeout; using C#");
+                    return CreateManaged();
+                }
+
+                return new HybridTrafficCaptureService(CreateManaged, detection, engine,
+                    Path.Combine(AppContext.BaseDirectory, "polaris-worker.exe"),
+                    flowIdleTimeoutSeconds, liveSummaryIntervalSeconds,
+                    sp.GetRequiredService<ILogger<HybridTrafficCaptureService>>());
             });
 
             builder.Services.AddHostedService<FirewallRuleSweeper>();

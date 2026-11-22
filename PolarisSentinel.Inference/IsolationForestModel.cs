@@ -25,13 +25,18 @@ public sealed class IsolationForestModel : IIsolationForestModel, IDisposable
     private double AnomalyThreshold { get; }
 
     public IsolationForestModel(string modelPath, IReadOnlyList<string> classifierFeatureNames)
+        : this(modelPath, classifierFeatureNames, null)
+    {
+    }
+
+    public IsolationForestModel(string modelPath, IReadOnlyList<string> classifierFeatureNames, SessionOptions? sessionOptions)
     {
         if (!File.Exists(modelPath))
         {
             throw new FileNotFoundException($"ONNX anomaly detector not found: {modelPath}");
         }
 
-        _session = new InferenceSession(modelPath);
+        _session = OnnxSession.Open(modelPath, sessionOptions);
         _inputName = _session.InputMetadata.Keys.First();
 
         var metadata = _session.ModelMetadata.CustomMetadataMap;

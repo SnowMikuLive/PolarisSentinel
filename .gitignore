@@ -385,3 +385,7 @@ ml/data/
 
 # Static analysis scanner output
 .sonarqube/
+
+# Rust capture worker and Windows publish output
+/worker/target/
+/app-win-x64/
